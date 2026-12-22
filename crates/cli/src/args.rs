@@ -138,6 +138,22 @@ pub enum Command {
     Explain(ExplainArgs),
     /// Print or convert the report from the last run.
     Report(ReportArgs),
+    /// Compare two reports: which crates' build-time code started doing something new.
+    ///
+    /// For the pull request that bumps a dependency. `BASE` is the report of the build
+    /// before the change, `HEAD` the one after. Record both the same way, each in a clean
+    /// target directory: cargo skips what is already built, and a unit that did not run is
+    /// in no report.
+    ///
+    /// ```console
+    /// $ cargo buildclamp observe && cp target/buildclamp/report.json /tmp/base.json
+    /// $ git switch bump-foo && cargo clean && cargo buildclamp observe
+    /// $ cargo buildclamp diff /tmp/base.json target/buildclamp/report.json
+    /// ```
+    ///
+    /// Exits 0 whatever it finds unless `--gate` is given, and 1 when either report cannot
+    /// be read or holds no units.
+    Diff(DiffArgs),
     /// Print what this host can actually enforce.
     ///
     /// Run it before trusting a green build. Landlock is absent on some kernels, user
@@ -536,6 +552,27 @@ pub struct ReportArgs {
     /// Show every unit, not only those with ungranted requests.
     #[arg(long)]
     pub all: bool,
+}
+
+#[derive(Args, Debug, Clone)]
+pub struct DiffArgs {
+    /// The report of the build before the change.
+    pub base: PathBuf,
+
+    /// The report of the build after it.
+    pub head: PathBuf,
+
+    /// Emit the comparison as JSON.
+    #[arg(long, conflicts_with = "markdown")]
+    pub json: bool,
+
+    /// Emit GitHub-flavoured markdown, for a job summary or a PR comment.
+    #[arg(long)]
+    pub markdown: bool,
+
+    /// Exit 2 when there is a new capability, whether or not the policy grants it.
+    #[arg(long)]
+    pub gate: bool,
 }
 
 #[derive(Args, Debug, Clone)]

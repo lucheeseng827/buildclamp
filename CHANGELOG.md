@@ -12,6 +12,53 @@ below describe something else.
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-22
+
+### Upgrade notes
+
+1. **Does an existing `buildclamp.toml` still parse and mean the same thing?** Yes. No key,
+   default or rule changed, and `POLICY_VERSION` stays 2.
+2. **Does an existing report still read?** Yes. `REPORT_FORMAT_VERSION` stays 2; `purl` on a
+   unit is additive. 0.2.0's `report` reads a report written by 0.3.0 (checked 2026-12-22).
+3. **Can a build that passed now fail?** Nothing known. Measured 2026-12-22 on Linux 6.18
+   with Landlock, a fresh lock of 17 build-script crates: `libc` 0.2.192, `proc-macro2`
+   1.0.107, `serde` 1.0.230, `serde_json` 1.0.157, `anyhow` 1.0.105, `rustix` 1.1.7, `ring`
+   0.17.14, `libz-sys` 1.1.33 (static), `libsqlite3-sys` 0.35.0 (bundled), `zstd-sys` 2.2.0,
+   `bzip2-sys` 0.1.13, `lzma-sys` 0.1.20 (static), `blake3` 1.8.9, `tikv-jemalloc-sys` 0.6.1,
+   `openssl-sys` 0.9.119 (vendored), `libmimalloc-sys` 0.1.49, `psm` 0.1.32. With no
+   `buildclamp.toml`, 0.2.0 and 0.3.0 gave the same result: every crate built except
+   `tikv-jemalloc-sys`, which 0.2.0 already refused (see question 3 under 0.2.0).
+4. **Can a build that failed now pass?** Yes: one that hung or failed because two runs shared
+   a target directory. See Fixed.
+
+### Added
+
+- **`cargo buildclamp diff <base> <head>`** compares two reports and lists every capability a
+  crate's build-time code uses in the second and did not use in the first, for the pull
+  request that updates a dependency. `--json` and `--markdown` choose the form; `--gate`
+  exits 2 when there is one. A report with no units is an error, not a clean answer.
+- **The GitHub Action takes `base-report`** and writes that list to the job summary.
+- **Each unit in a report carries its package URL** (`"purl": "pkg:cargo/libz-sys@1.1.33"`),
+  so a report joins to an SBOM made by another tool. All 23 units recorded over the 17 crates
+  above matched the purl `cargo-cyclonedx` gives the same lock. Path and workspace crates
+  carry none, nor do units under `cargo buildclamp install`.
+
+### Fixed
+
+- **Concurrent runs over one target directory no longer destroy build scripts.** Two runs
+  starting together (an editor's check and a terminal build, or two CI steps on one cache)
+  could each replace the same compiled build script, the second one putting a wrapper where
+  the script had been. The script was lost and the build hung. In a reproduction with three
+  runs over 40 build scripts, 0.2.0 lost 38 of them in both rounds tried; 0.3.0 lost none in
+  26. A target directory already in that state is repaired by the next run, or by `unhook`:
+  the ruined script is discarded and cargo compiles it again.
+
+### Security
+
+- `serde_json` 1.0.151 → 1.0.157, for RUSTSEC-2026-0649, RUSTSEC-2026-0650 and
+  RUSTSEC-2026-0659. buildclamp does not enable or call the affected parts as far as we could
+  find, so this is not a fix for a known exposure in 0.2.0.
+
 ## [0.2.0] - 2026-11-17
 
 ### Upgrade notes

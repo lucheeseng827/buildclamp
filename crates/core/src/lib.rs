@@ -46,6 +46,7 @@ pub mod baseline;
 pub mod breakglass;
 pub mod capability;
 pub mod civil;
+pub mod diff;
 pub mod envelope;
 pub mod envscrub;
 pub mod floor;
@@ -53,6 +54,7 @@ pub mod fuzzcheck;
 pub mod generate;
 pub mod layer;
 pub mod policy;
+pub mod purl;
 pub mod report;
 pub mod sha256;
 pub mod signed_policy;
@@ -83,6 +85,7 @@ pub use crate::policy::{
     Enforcement, Grant, LayerConflict, Mode, Policy, PolicyError, DEFAULT_ENV_DENY,
     OLDEST_POLICY_VERSION, POLICY_VERSION,
 };
+pub use crate::purl::purls_from_lockfile;
 pub use crate::report::{
     rfc3339_utc, Attribution, DisableOverride, ExceptionUse, HostCapabilities, Outcome, RepoRef,
     Report, ReportError, Request, Run, Tier, UnitRecord, Verdict, ECOSYSTEM, REPORT_FORMAT_VERSION,

@@ -446,6 +446,7 @@ mod tests {
             id: UnitId::new(name, version),
             kind: UnitKind::BuildScriptCompile.into(),
             source: None,
+            purl: None,
             instance: None,
             envelope: Envelope::build_script_default(),
             tiers: std::collections::BTreeMap::new(),

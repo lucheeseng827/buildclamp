@@ -5,6 +5,22 @@
 **Every `build.rs` runs inside a capability envelope you declared. The ones that behave
 never notice.**
 
+[![License: Apache-2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
+[![Release](https://img.shields.io/github/v/release/lucheeseng827/buildclamp?sort=semver)](https://github.com/lucheeseng827/buildclamp/releases)
+[![crates.io](https://img.shields.io/crates/v/cargo-buildclamp)](https://crates.io/crates/cargo-buildclamp)
+[![Docker pulls](https://img.shields.io/docker/pulls/mancube/buildclamp)](https://hub.docker.com/r/mancube/buildclamp)
+[![Image size](https://img.shields.io/docker/image-size/mancube/buildclamp?sort=semver&label=image)](https://hub.docker.com/r/mancube/buildclamp)
+[![Platforms](https://img.shields.io/badge/platform-linux%2Famd64%20%7C%20arm64-informational)](https://github.com/lucheeseng827/buildclamp/releases)
+
+**Status: released.** The current release is **0.3.0**. Each tagged release publishes:
+- static binaries for Linux x86_64 and arm64 (musl), each a `.tar.gz` with its `.sha256`
+  and a build-provenance attestation, on the
+  [release page](https://github.com/lucheeseng827/buildclamp/releases) — Linux only,
+  because buildclamp enforces nothing anywhere else;
+- the image `mancube/buildclamp` (`linux/amd64`, `linux/arm64`), tagged `X.Y.Z`, `X.Y`
+  and `latest`, built from those binaries;
+- the workspace's four crates on crates.io, `cargo-buildclamp` among them.
+
 > **Proc-macros too, with `hold-compile-units = true`.** Expansion happens inside the
 > rustc compiling the *consumer*, so holding it means holding every compile in the graph —
 > which is why it is opt-in and why the headline above still says `build.rs`. This block
@@ -50,7 +66,7 @@ it once it is there. From 0.2 there are three ways: `cargo install cargo-buildcl
 a static binary for x86_64 or aarch64 from the
 [release page](https://github.com/lucheeseng827/buildclamp/releases), with its `.sha256` and
 a build-provenance attestation; or, in a Dockerfile,
-`COPY --from=mancube/buildclamp:0.2 /cargo-buildclamp /usr/local/cargo/bin/`.
+`COPY --from=mancube/buildclamp:0.3 /cargo-buildclamp /usr/local/cargo/bin/`.
 
 ```console
 $ cargo install cargo-buildclamp --locked
@@ -398,6 +414,40 @@ to reach. It lists at most twenty units, prints how many it left out, and links 
 report — truncation that announces itself is a summary; truncation that does not is the
 lie by omission this project keeps naming.
 
+### On a pull request that updates a dependency
+
+`cargo buildclamp diff <base> <head>` compares two reports and lists every capability a
+crate's build-time code uses in the second and did not use in the first:
+
+```text
+new since the base: 1
+  + foo 1.2.0 → 1.3.0 [build-script-compile] now uses net (1.2.3.4:443); its grant does not cover it
+```
+
+The action writes the same list to the job summary when `base-report` names the report of
+the build before the change. Record that one first, in the same job:
+
+```yaml
+- uses: actions/checkout@v4
+  with: { ref: "${{ github.event.pull_request.base.sha }}" }
+- run: |
+    cargo buildclamp observe
+    cp target/buildclamp/report.json "$RUNNER_TEMP/base.json"
+- uses: actions/checkout@v4
+- run: cargo clean        # cargo skips what is already built, and a skipped unit is in no report
+- uses: lucheeseng827/buildclamp@v0
+  with:
+    command: observe
+    base-report: ${{ runner.temp }}/base.json
+```
+
+It informs and does not fail the job; `diff --gate` exits 2 if you want it to. A crate that
+already used the network and now reaches another host is not listed: naming destinations is
+what `net-destinations` in the policy is for.
+
+Each unit in a report also carries its package URL (`"purl": "pkg:cargo/foo@1.3.0"`), so a
+report can be joined to the SBOM another tool produced; the report is not an SBOM itself.
+
 ## Two hardening options, both opt-in
 
 | option | what it changes | needs |
@@ -635,7 +685,7 @@ crates/sandbox   Linux enforcement: seccomp-BPF, the notification supervisor,
 crates/shim      the three roles cargo puts one binary in, the build-script swap, and
                  the run directory.
 crates/cli       cargo-buildclamp: build / check / test / observe / init / explain /
-                 report / doctor / unhook.
+                 report / diff / doctor / unhook.
 tests/fixtures   real cargo packages, including a replica of the proc-macro1 build
                  script, run by real cargo invocations.
 ```

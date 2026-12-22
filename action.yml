@@ -48,6 +48,13 @@ inputs:
     description: Fail if any grant in the policy is still `reviewed = false`.
     required: false
     default: "false"
+  base-report:
+    description: >-
+      Path to the report of the same build before this change. When set, the job summary
+      also lists every capability a crate's build-time code uses now and did not use then.
+      Meant for dependency-update pull requests; the README shows how to record it.
+    required: false
+    default: ""
   summary:
     description: Write a markdown summary of the run to the job summary.
     required: false
@@ -111,6 +118,19 @@ runs:
       if: inputs.summary == 'true'
       shell: bash
       run: cargo buildclamp report --markdown >> "$GITHUB_STEP_SUMMARY" || true
+
+    # Reports and never decides: what fails a build is the policy. A comparison that could
+    # not be made is a warning, because an absent section would read as "nothing new".
+    - name: compare with the base
+      if: inputs.base-report != ''
+      shell: bash
+      env:
+        BASE_REPORT: ${{ inputs.base-report }}
+        HEAD_REPORT: ${{ steps.run.outputs.report }}
+      run: |
+        if ! cargo buildclamp diff --markdown -- "$BASE_REPORT" "$HEAD_REPORT" >> "$GITHUB_STEP_SUMMARY"; then
+          echo "::warning title=buildclamp::could not compare this build with the base report; the log of this step says why"
+        fi
 
     # Last, so the summary exists whichever way the build went. The job's verdict is the
     # build's, not the summary step's.

@@ -9,7 +9,7 @@
 #
 # The usual way to use it is to take the binary into the image your build runs in:
 #
-#   COPY --from=mancube/buildclamp:0.2 /cargo-buildclamp /usr/local/cargo/bin/cargo-buildclamp
+#   COPY --from=mancube/buildclamp:0.3 /cargo-buildclamp /usr/local/cargo/bin/cargo-buildclamp
 #
 # NOTE ON RUNNING IT IN A CONTAINER, which is where most people will want it:
 # buildclamp needs user namespaces and seccomp to enforce anything, and the default Docker

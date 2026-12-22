@@ -1059,6 +1059,7 @@ mod tests {
             id: UnitId::new(name, "1.0.0"),
             kind: UnitKind::BuildScriptCompile.into(),
             source: None,
+            purl: None,
             instance: None,
             envelope: Env::build_script_default(),
             tiers: tiers

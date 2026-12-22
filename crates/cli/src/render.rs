@@ -701,6 +701,121 @@ fn yes_no(label: &str, ok: bool, detail: &str) -> String {
 /// worst of the available failures. Twenty is enough to act on and short enough to survive.
 const MARKDOWN_UNIT_LIMIT: usize = 20;
 
+/// Text a build script chose, made safe to print: a request's target is whatever path the
+/// script asked for, and it may hold a newline, a terminal escape or a backtick.
+fn printable(s: &str) -> String {
+    s.chars()
+        .flat_map(|c| -> Vec<char> {
+            match c {
+                '`' => vec!['\''],
+                c if c.is_control() => c.escape_default().collect(),
+                c => vec![c],
+            }
+        })
+        .collect()
+}
+
+/// One new capability, as the sentence a reviewer reads. `q` quotes a name.
+fn new_capability_line(n: &buildclamp_core::diff::NewCapability, q: &str) -> String {
+    let t = printable;
+    let versions = if n.base_versions.is_empty() {
+        format!("{q}{}{q} {} (not in the base)", t(&n.name), t(&n.version))
+    } else if n.base_versions == [n.version.clone()] {
+        format!("{q}{}{q} {}", t(&n.name), t(&n.version))
+    } else {
+        let from: Vec<String> = n.base_versions.iter().map(|v| t(v)).collect();
+        format!(
+            "{q}{}{q} {} → {}",
+            t(&n.name),
+            from.join(", "),
+            t(&n.version)
+        )
+    };
+    let mut on: Vec<String> = n
+        .targets
+        .iter()
+        .map(|x| format!("{q}{}{q}", t(x)))
+        .collect();
+    if n.more_targets > 0 {
+        on.push(format!("{} more", n.more_targets));
+    }
+    let on = if on.is_empty() {
+        String::new()
+    } else {
+        format!(" ({})", on.join(", "))
+    };
+    format!(
+        "{versions} [{}] now uses {q}{}{q}{on}; {}",
+        t(&n.kind),
+        t(&n.capability),
+        if n.granted {
+            "the policy grants it"
+        } else {
+            "its grant does not cover it"
+        }
+    )
+}
+
+/// What both forms of the diff say after the findings.
+fn diff_notes(d: &buildclamp_core::diff::ReportDiff) -> Vec<String> {
+    let mut out: Vec<String> = d.caveats.iter().map(|c| printable(c)).collect();
+    if !d.only_in_base.is_empty() {
+        out.push(format!(
+            "{} crate(s) ran build-time code in the base and not here: removed, or already \
+             built and skipped by cargo",
+            d.only_in_base.len()
+        ));
+    }
+    out
+}
+
+/// The terminal form of `cargo buildclamp diff`.
+pub fn diff(d: &buildclamp_core::diff::ReportDiff) -> String {
+    let mut out = String::new();
+    if d.new_capabilities.is_empty() {
+        out.push_str("no crate's build-time code uses a capability it did not use before\n");
+    } else {
+        out.push_str(&format!(
+            "new since the base: {}\n",
+            d.new_capabilities.len()
+        ));
+        for n in &d.new_capabilities {
+            out.push_str(&format!("  + {}\n", new_capability_line(n, "")));
+        }
+    }
+    for note in diff_notes(d) {
+        out.push_str(&format!("  note: {note}\n"));
+    }
+    out
+}
+
+/// The markdown form, bounded the way [`markdown`] is.
+pub fn diff_markdown(d: &buildclamp_core::diff::ReportDiff) -> String {
+    let mut out = String::from("## buildclamp: what this change does at build time\n\n");
+    if d.new_capabilities.is_empty() {
+        out.push_str(
+            "✅ **No crate's build-time code uses a capability it did not use before.**\n\n",
+        );
+    } else {
+        out.push_str(&format!(
+            "⚠️ **New since the base: {}**\n\n",
+            d.new_capabilities.len()
+        ));
+        for n in d.new_capabilities.iter().take(MARKDOWN_UNIT_LIMIT) {
+            out.push_str(&format!("- {}\n", new_capability_line(n, "`")));
+        }
+        let more = d.new_capabilities.len().saturating_sub(MARKDOWN_UNIT_LIMIT);
+        if more > 0 {
+            out.push_str(&format!("- …and {more} more\n"));
+        }
+        out.push('\n');
+    }
+    for note in diff_notes(d) {
+        out.push_str(&format!("> {note}\n\n"));
+    }
+    out
+}
+
 /// A GitHub-flavoured markdown summary of a run, for a CI job summary or a PR comment.
 ///
 /// # What it is for
@@ -917,6 +1032,7 @@ mod tests {
             id: UnitId::new("evil", "0.1.3"),
             kind: UnitKind::BuildScriptCompile.into(),
             source: None,
+            purl: None,
             instance: None,
             envelope: Envelope::build_script_default(),
             tiers: std::collections::BTreeMap::from([(

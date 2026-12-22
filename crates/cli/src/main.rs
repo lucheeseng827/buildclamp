@@ -370,6 +370,7 @@ fn hold_compile(
                 id,
                 kind: UnitKind::Compile.into(),
                 source: None,
+                purl: None,
                 instance: None,
                 envelope,
                 tiers: unheld_tiers,
@@ -401,6 +402,7 @@ fn hold_compile(
         id,
         kind: UnitKind::Compile.into(),
         source: None,
+        purl: None,
         instance: None,
         envelope,
         tiers: held.tiers.clone(),
@@ -483,6 +485,7 @@ fn run_driver(rest: Vec<OsString>) -> i32 {
         }
         args::Command::Explain(a) => explain(a),
         args::Command::Report(a) => report(a),
+        args::Command::Diff(a) => diff(a),
         args::Command::Init(a) => init(a),
         args::Command::Except(a) => except(a),
         args::Command::Verify(a) => verify(a),
@@ -1052,6 +1055,41 @@ fn report(a: args::ReportArgs) -> i32 {
             );
             exit::FAILED
         }
+    }
+}
+
+fn diff(a: args::DiffArgs) -> i32 {
+    let read = |path: &Path| -> Result<buildclamp_core::Report, String> {
+        let text = std::fs::read_to_string(path)
+            .map_err(|e| format!("cannot read the report at {}: {e}", path.display()))?;
+        buildclamp_core::Report::from_json(&text)
+            .map_err(|e| format!("the report at {} did not parse: {e}", path.display()))
+    };
+    let compared = read(&a.base).and_then(|base| {
+        let head = read(&a.head)?;
+        buildclamp_core::diff::diff(&base, &head).map_err(|e| e.to_string())
+    });
+    let d = match compared {
+        Ok(d) => d,
+        Err(e) => {
+            eprintln!("buildclamp: {e}");
+            return exit::FAILED;
+        }
+    };
+    if a.json {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&d).expect("a diff is a plain struct of owned strings")
+        );
+    } else if a.markdown {
+        print!("{}", render::diff_markdown(&d));
+    } else {
+        print!("{}", render::diff(&d));
+    }
+    if a.gate && !d.new_capabilities.is_empty() {
+        exit::UNGRANTED
+    } else {
+        exit::OK
     }
 }
 

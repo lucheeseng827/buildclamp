@@ -443,6 +443,12 @@ $ cargo buildclamp unhook
 buildclamp: restored 3 build script(s) in /path/to/target
 ```
 
+Runs that share a target directory at the same time are safe since 0.3.0. Before that, two
+of them starting together could replace a build script with a wrapper around itself, and
+the build hung. A target directory in that state repairs itself on the next
+`cargo buildclamp` run, which discards the ruined script so cargo compiles it again, and
+`unhook` does the same.
+
 Rarely necessary — changing the wrapper already changes every fingerprint — but a tool
 that can only be added is one people are reluctant to try.
 

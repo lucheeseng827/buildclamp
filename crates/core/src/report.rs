@@ -370,6 +370,13 @@ pub struct UnitRecord {
     /// Where the crate came from, for a human. Not part of identity — see [`UnitId`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source: Option<String>,
+    /// The crate's package URL, the key an SBOM lists it under.
+    ///
+    /// Written by the driver from `Cargo.lock` after the build, never by the unit about
+    /// itself. Absent for a path or workspace crate, for which a purl would name some
+    /// other crate; see [`crate::purl`]. Absent from reports older than 0.3.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub purl: Option<String>,
     /// Which *run* of this unit this record is.
     ///
     /// One compiled build script is executed more than once per build whenever a crate is
@@ -1211,6 +1218,7 @@ mod tests {
             id: UnitId::new("evil", "0.1.3"),
             kind: UnitKind::BuildScriptCompile.into(),
             source: None,
+            purl: None,
             instance: None,
             envelope,
             tiers: BTreeMap::from([(

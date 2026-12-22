@@ -38,6 +38,7 @@ silent no-op — which is the direction you want the drift to fail in.
 | `except` | no | write an `[[exception]]`: the unblock path for a red build at 17:00. One crate, a mandatory reason, an author from your git identity, an expiry capped at 7 days |
 | `explain` | no | print the envelope one crate would get, and the rule that produced it |
 | `report` | no | print or convert the last run's report |
+| `diff` | no | compare two reports: which crates' build-time code uses a capability it did not use before |
 | `doctor` | no | print what this host can actually enforce, and with `--require`, fail a lane that cannot reach the floor it declared |
 | `selftest` | no | check buildclamp's own claims on this machine |
 | `unhook` | no | remove the shims from a target directory |
@@ -212,7 +213,7 @@ older one, `schemas/v1/negative/wrong-predicate-type.json` is the vector that ma
 | `--policy <FILE>` | path | `buildclamp.toml` beside the workspace manifest | which policy to append to. Creates one if there is none |
 | `--stdout` | bool | off | print the block instead of appending it |
 
-### `explain` / `report` / `unhook`
+### `explain` / `report` / `diff` / `unhook`
 
 | flag | applies to | default | what it does |
 |---|---|---|---|
@@ -223,6 +224,10 @@ older one, `schemas/v1/negative/wrong-predicate-type.json` is the vector that ma
 | `--json` | `report` | off | emit the raw JSON rather than the human summary |
 | `--markdown` | `report` | off | emit a bounded GitHub-flavoured markdown summary, for a job summary or a PR comment. Lists at most 20 units and says how many it left out |
 | `--all` | `report` | off | show every unit, not only those with ungranted requests |
+| `<BASE>` `<HEAD>` | `diff` | required | the reports of the build before the change and after it. Record both the same way, each in a clean target directory |
+| `--json` | `diff` | off | emit the comparison as JSON (`format_version` 1) |
+| `--markdown` | `diff` | off | emit markdown, for a job summary or a PR comment |
+| `--gate` | `diff` | off | exit 2 when there is a new capability, granted or not. Without it `diff` exits 0 whatever it finds, and 1 when a report cannot be read or records no units |
 | `--target-dir <DIR>` | `unhook` | this workspace's | the target directory to clean |
 
 ### `doctor` / `selftest`

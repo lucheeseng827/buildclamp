@@ -55,18 +55,44 @@ pub struct Swapped {
 ///
 /// Idempotent in the way that matters: if a `.real` already exists from a previous run
 /// it is overwritten, because rustc has just produced a fresh binary and the old one is
-/// stale by definition.
+/// stale by definition. If `output` is already a shim, another buildclamp got here first
+/// and there is nothing to move: see [`lock_unit_dir`].
 pub fn swap(output: &Path, launcher: &Path) -> io::Result<Swapped> {
+    let _lock = output.parent().and_then(lock_unit_dir);
+    swap_locked(output, launcher)
+}
+
+/// [`swap`], for a caller already holding the unit directory's lock.
+pub(crate) fn swap_locked(output: &Path, launcher: &Path) -> io::Result<Swapped> {
     let real = with_suffix(output, REAL_SUFFIX);
 
-    // Rename rather than copy: a copy would double the size of every build directory,
-    // and rename within one directory is atomic, so there is no window in which the
-    // path cargo is about to hard-link does not exist.
-    fs::rename(output, &real)?;
+    // Asked again here, under the lock, and not only by the caller. Renaming a shim over
+    // `.real` destroys the build script and leaves a shim that execs itself forever.
+    if is_shim(output) {
+        return Ok(Swapped {
+            shim: output.to_path_buf(),
+            real,
+        });
+    }
 
-    let script = shim_script(launcher, &real);
-    fs::write(output, script)?;
-    fs::set_permissions(output, fs::Permissions::from_mode(0o755))?;
+    // The shim is written beside the output first and renamed into place last, so nobody
+    // can execute, or hard-link, a half-written one.
+    let staged = staging_path(output);
+    fs::write(&staged, shim_script(launcher, &real))?;
+    fs::set_permissions(&staged, fs::Permissions::from_mode(0o755))?;
+
+    // Rename rather than copy: a copy would double the size of every build directory.
+    if let Err(e) = fs::rename(output, &real) {
+        let _ = fs::remove_file(&staged);
+        return Err(e);
+    }
+    if let Err(e) = fs::rename(&staged, output) {
+        // Put the build script back: an unheld unit is reported, a missing one breaks the
+        // build.
+        let _ = fs::rename(&real, output);
+        let _ = fs::remove_file(&staged);
+        return Err(e);
+    }
 
     Ok(Swapped {
         shim: output.to_path_buf(),
@@ -103,10 +129,52 @@ fn shim_script(launcher: &Path, real: &Path) -> String {
 /// `foo` becomes `foo.real`. A plain string append rather than `set_extension`, which
 /// would turn `build_script_build-8fec19e1` into `build_script_build-8fec19e1.real` only
 /// by luck and `foo.bar` into `foo.real` by design.
-fn with_suffix(p: &Path, suffix: &str) -> PathBuf {
+pub(crate) fn with_suffix(p: &Path, suffix: &str) -> PathBuf {
     let mut s = p.as_os_str().to_os_string();
     s.push(suffix);
     PathBuf::from(s)
+}
+
+/// A name in the same directory for a file that is about to be renamed into place.
+///
+/// Starts with a dot so nothing that looks for `build_script_*` picks it up.
+pub(crate) fn staging_path(target: &Path) -> PathBuf {
+    target.with_file_name(format!(".buildclamp-{}", std::process::id()))
+}
+
+/// Hold a unit directory against every other buildclamp until the file is dropped.
+///
+/// # What happened without it
+///
+/// "Is this a shim yet?" and "move it aside" are two steps, and the sweep runs before
+/// cargo takes its own build-directory lock. Two `cargo buildclamp` runs over one target
+/// directory both read a real binary, the first moved it to `.real`, and the second moved
+/// the first one's *shim* over it. The build script was gone, the shim's target was itself,
+/// and the build span forever. Three concurrent runs over forty build scripts lost 38 of
+/// them, both times it was tried on 0.2.0.
+///
+/// An advisory lock on the directory itself, so nothing is left behind in it. `None` where
+/// the filesystem refuses one (some network mounts): the caller goes ahead, and the
+/// re-check in [`swap_locked`] still narrows the window to microseconds.
+pub(crate) fn lock_unit_dir(dir: &Path) -> Option<fs::File> {
+    let f = fs::File::open(dir).ok()?;
+    loop {
+        match f.lock() {
+            Ok(()) => return Some(f),
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(_) => return None,
+        }
+    }
+}
+
+/// Is this a shim whose build script no longer exists?
+///
+/// True when `.real` is missing or is itself a shim, which is what the race described at
+/// [`lock_unit_dir`] left in target directories used by 0.2.0 and earlier. There is nothing
+/// to restore; cargo has to compile the build script again.
+pub(crate) fn is_orphaned(shim: &Path) -> bool {
+    let real = with_suffix(shim, REAL_SUFFIX);
+    is_shim(shim) && (!real.exists() || is_shim(&real))
 }
 
 /// Is this path a shim buildclamp wrote?
@@ -124,12 +192,20 @@ pub fn is_shim(p: &Path) -> bool {
 /// `cargo buildclamp unhook` exists because someone will want their target directory
 /// back without a full rebuild, and because a tool that can only be added is a tool
 /// people are reluctant to try.
+///
+/// Leaves an orphaned shim alone: renaming a shim over a shim restores nothing.
 pub fn unswap(shim: &Path) -> io::Result<()> {
+    let _lock = shim.parent().and_then(lock_unit_dir);
+    unswap_locked(shim)
+}
+
+/// [`unswap`], for a caller already holding the unit directory's lock.
+pub(crate) fn unswap_locked(shim: &Path) -> io::Result<()> {
     if !is_shim(shim) {
         return Ok(());
     }
     let real = with_suffix(shim, REAL_SUFFIX);
-    if real.exists() {
+    if real.exists() && !is_shim(&real) {
         fs::rename(&real, shim)?;
     }
     Ok(())
@@ -253,5 +329,27 @@ mod tests {
         fs::write(with_suffix(&other, REAL_SUFFIX), b"decoy").unwrap();
         unswap(&other).unwrap();
         assert_eq!(fs::read(&other).unwrap(), b"not ours");
+    }
+
+    #[test]
+    fn swapping_twice_keeps_the_build_script() {
+        let d = scratch();
+        let out = d.path().join("build_script_build-8fec");
+        fs::write(&out, b"\x7fELF the only copy").unwrap();
+        let l = Path::new("/opt/cargo-buildclamp");
+        swap(&out, l).unwrap();
+        let s = swap(&out, l).unwrap();
+        assert_eq!(fs::read(&s.real).unwrap(), b"\x7fELF the only copy");
+        assert!(!is_orphaned(&out));
+    }
+
+    #[test]
+    fn a_swap_leaves_no_staging_file_behind() {
+        let d = scratch();
+        let out = d.path().join("build_script_build-8fec");
+        fs::write(&out, b"\x7fELF").unwrap();
+        swap(&out, Path::new("/opt/cargo-buildclamp")).unwrap();
+        assert!(!staging_path(&out).exists());
+        assert_eq!(fs::read_dir(d.path()).unwrap().count(), 2);
     }
 }

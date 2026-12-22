@@ -64,10 +64,17 @@ impl Layout {
 /// standing, and installing a tool from the registry is the reason that subcommand
 /// exists. See [`scratch_root`] for where a run with no workspace puts its files.
 fn workspace_root() -> Option<PathBuf> {
-    let out = Command::new(cargo())
-        .args(["locate-project", "--workspace", "--message-format", "plain"])
-        .output()
-        .ok()?;
+    workspace_root_of(None)
+}
+
+/// The same, for the workspace a `--manifest-path` names.
+fn workspace_root_of(manifest_path: Option<&str>) -> Option<PathBuf> {
+    let mut cmd = Command::new(cargo());
+    cmd.args(["locate-project", "--workspace", "--message-format", "plain"]);
+    if let Some(m) = manifest_path {
+        cmd.args(["--manifest-path", m]);
+    }
+    let out = cmd.output().ok()?;
     if !out.status.success() {
         return None;
     }
@@ -523,6 +530,16 @@ pub fn run(
         }
     }
 
+    if swept.discarded > 0 {
+        eprintln!(
+            "buildclamp: {} build script(s) in {} had been overwritten by buildclamp's own \
+             wrapper (concurrent runs of 0.2.0 or earlier did this). Removed; cargo will \
+             compile them again.",
+            swept.discarded,
+            layout.target_dir.display()
+        );
+    }
+
     let mut cmd = Command::new(cargo());
     cmd.arg(subcommand).args(cargo_args);
 
@@ -615,12 +632,34 @@ pub fn run(
     report.host = buildclamp_sandbox::probe::host();
     report.disable_overrides = operator_overrides(mode, policy);
     report.units = run.read_units()?;
+    // Overwritten whatever the record said: a held compile can write under `target/`, where
+    // the records are, and this is a claim about identity.
+    let purls = purls_for(subcommand, cargo_args);
+    for u in &mut report.units {
+        u.purl = purls.get(&u.id).cloned();
+    }
 
     Ok(RunOutcome {
         report,
         cargo_status: status.code(),
         swept: swept.shimmed.len(),
     })
+}
+
+/// The purl of every locked package in the graph this run built.
+///
+/// Empty for `install`, which builds a graph this workspace's lockfile says nothing about.
+fn purls_for(
+    subcommand: &str,
+    cargo_args: &[String],
+) -> std::collections::BTreeMap<buildclamp_core::UnitId, String> {
+    if subcommand == "install" {
+        return Default::default();
+    }
+    workspace_root_of(manifest_path_from(cargo_args))
+        .and_then(|root| std::fs::read_to_string(root.join("Cargo.lock")).ok())
+        .map(|text| buildclamp_core::purls_from_lockfile(&text))
+        .unwrap_or_default()
 }
 
 /// Say so when a `rustc-wrapper` is configured in a `config.toml` this run will override.

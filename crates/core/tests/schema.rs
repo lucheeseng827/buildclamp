@@ -453,3 +453,16 @@ fn an_additive_field_does_not_make_an_older_report_unreadable() {
         "a report from before the opt-in existed must read as not opted in"
     );
 }
+
+/// `purl` is additive: a report written before it still reads, one written with it carries
+/// it, and a unit without one leaves the key out rather than writing `null`.
+#[test]
+fn a_units_purl_is_optional_in_both_directions() {
+    let mut r = Report::from_json(GOLDEN_V2).expect("parses");
+    assert_eq!(r.units[0].purl, None);
+    assert!(!serde_json::to_string(&r).unwrap().contains("\"purl\""));
+
+    r.units[0].purl = Some("pkg:cargo/benign@0.1.0".into());
+    let back = Report::from_json(&serde_json::to_string(&r).unwrap()).expect("parses");
+    assert_eq!(back.units[0].purl, r.units[0].purl);
+}

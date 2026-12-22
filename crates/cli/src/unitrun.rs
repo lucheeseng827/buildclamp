@@ -257,6 +257,7 @@ pub fn launch(ctx: LaunchContext, real: &std::path::Path, args: &[std::ffi::OsSt
         id: ctx.id.clone(),
         kind: UnitKind::BuildScriptCompile.into(),
         source: None,
+        purl: None,
         instance: ctx.instance.clone(),
         envelope: envelope.clone(),
         tiers: held.tiers.clone(),

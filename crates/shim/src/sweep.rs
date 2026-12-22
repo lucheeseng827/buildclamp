@@ -44,6 +44,7 @@
 
 use std::fs;
 use std::io;
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
 use crate::swap::{self, REAL_SUFFIX};
@@ -61,11 +62,14 @@ pub struct SweepResult {
     /// Never silently dropped: a build script the sweep could not reach is a build script
     /// that will run unheld, and the report has to say so.
     pub failed: Vec<(PathBuf, String)>,
+    /// Shims whose build script an earlier release had already destroyed, removed so that
+    /// cargo compiles it again. See `swap::lock_unit_dir`.
+    pub discarded: usize,
 }
 
 impl SweepResult {
     pub fn is_empty(&self) -> bool {
-        self.shimmed.is_empty() && self.failed.is_empty()
+        self.shimmed.is_empty() && self.failed.is_empty() && self.discarded == 0
     }
 }
 
@@ -137,6 +141,24 @@ fn sweep_one_build_dir(
             continue;
         };
 
+        // Held until the end of this iteration: the checks below and the renames they
+        // lead to are one decision. `hashed` was found before the lock was, so another run
+        // may have swapped it since, which `is_shim` then sees.
+        let _lock = swap::lock_unit_dir(&dir);
+
+        if !hashed.exists() {
+            // Another run removed it while this one waited, for cargo to compile again.
+            continue;
+        }
+
+        if swap::is_orphaned(&hashed) {
+            match discard(&dir, &hashed) {
+                Ok(()) => result.discarded += 1,
+                Err(e) => result.failed.push((hashed, e.to_string())),
+            }
+            continue;
+        }
+
         if swap::is_shim(&hashed) {
             result.already += 1;
             // Even when the hashed file is already a shim, the executed hard link may
@@ -148,7 +170,7 @@ fn sweep_one_build_dir(
             continue;
         }
 
-        match swap::swap(&hashed, launcher).and_then(|s| relink(&dir, &s.shim)) {
+        match swap::swap_locked(&hashed, launcher).and_then(|s| relink(&dir, &s.shim)) {
             Ok(()) => result.shimmed.push(hashed),
             Err(e) => result.failed.push((hashed, e.to_string())),
         }
@@ -214,28 +236,50 @@ fn is_executable_artefact(p: &Path) -> bool {
 /// Point `build-script-build` at `target`, replacing whatever link is there.
 ///
 /// Cargo will not re-link a Fresh unit, so replacing the hashed file alone would leave
-/// cargo executing the old inode — the build script that is not shimmed. Unlink first
-/// because a hard link cannot be created over an existing name; fall back to a copy on
-/// filesystems that refuse hard links (some overlay and network mounts do).
+/// cargo executing the old inode — the build script that is not shimmed. Falls back to a
+/// copy on filesystems that refuse hard links (some overlay and network mounts do).
 fn relink(dir: &Path, target: &Path) -> io::Result<()> {
     let executed = dir.join(EXECUTED_NAME);
-    if !executed.exists() {
+    let Ok(now) = fs::metadata(&executed) else {
         // Cargo has not run this unit yet, so it will create the link itself from
         // whatever the hashed file is by then — which is our shim.
         return Ok(());
+    };
+    let want = fs::metadata(target)?;
+    if (now.dev(), now.ino()) == (want.dev(), want.ino()) {
+        return Ok(());
     }
-    fs::remove_file(&executed)?;
-    match fs::hard_link(target, &executed) {
-        Ok(()) => Ok(()),
-        Err(_) => {
-            fs::copy(target, &executed)?;
-            let perms = fs::metadata(target)?.permissions();
-            fs::set_permissions(&executed, perms)
+    // Staged and renamed, never removed and recreated: another run's cargo may be about to
+    // execute this name, and must find one version of it or the other.
+    let staged = swap::staging_path(&executed);
+    let _ = fs::remove_file(&staged);
+    if fs::hard_link(target, &staged).is_err() {
+        fs::copy(target, &staged)?;
+        fs::set_permissions(&staged, want.permissions())?;
+    }
+    fs::rename(&staged, &executed)
+}
+
+/// Remove an orphaned shim, so that cargo sees a missing output and compiles the build
+/// script again. Everything removed is a file this tool wrote or a link to one.
+fn discard(dir: &Path, shim: &Path) -> io::Result<()> {
+    for p in [
+        dir.join(EXECUTED_NAME),
+        swap::with_suffix(shim, REAL_SUFFIX),
+        shim.to_path_buf(),
+    ] {
+        // Only ever a shim. A real binary under any of these names is not ours to delete.
+        if swap::is_shim(&p) {
+            fs::remove_file(&p)?;
         }
     }
+    Ok(())
 }
 
 /// Undo every swap under a target directory, restoring the real build scripts.
+///
+/// A shim with no build script behind it is removed instead, and not counted: there is
+/// nothing to restore, and cargo compiles it again on the next build.
 pub fn unsweep(build_root: &Path) -> io::Result<usize> {
     let mut n = 0;
     for build_dir in build_dirs(build_root) {
@@ -246,10 +290,15 @@ pub fn unsweep(build_root: &Path) -> io::Result<usize> {
             let Some(hashed) = find_compiled_build_script(&dir) else {
                 continue;
             };
+            let _lock = swap::lock_unit_dir(&dir);
             if !swap::is_shim(&hashed) {
                 continue;
             }
-            swap::unswap(&hashed)?;
+            if swap::is_orphaned(&hashed) {
+                discard(&dir, &hashed)?;
+                continue;
+            }
+            swap::unswap_locked(&hashed)?;
             let _ = relink(&dir, &hashed);
             n += 1;
         }
@@ -406,5 +455,65 @@ mod tests {
             fs::read(hashed.with_file_name(EXECUTED_NAME)).unwrap(),
             b"\x7fELF pretend build script"
         );
+    }
+
+    #[test]
+    fn concurrent_sweeps_never_lose_a_build_script() {
+        // The race itself, over enough units that two sweeps meet on some of them.
+        let d = tempfile::tempdir().unwrap();
+        let build = d.path().join("debug").join("build");
+        for i in 0..200 {
+            let unit = build.join(format!("dep{i}-8fec"));
+            fs::create_dir_all(&unit).unwrap();
+            let hashed = unit.join("build_script_build-8fec");
+            fs::write(&hashed, format!("\x7fELF build script {i}")).unwrap();
+            fs::hard_link(&hashed, unit.join(EXECUTED_NAME)).unwrap();
+        }
+        let gate = std::sync::Barrier::new(4);
+        std::thread::scope(|s| {
+            for _ in 0..4 {
+                s.spawn(|| {
+                    gate.wait();
+                    let r = sweep(d.path(), launcher()).unwrap();
+                    assert!(r.failed.is_empty(), "{:?}", r.failed);
+                });
+            }
+        });
+        for i in 0..200 {
+            let unit = build.join(format!("dep{i}-8fec"));
+            assert_eq!(
+                fs::read_to_string(unit.join("build_script_build-8fec.real")).unwrap(),
+                format!("\x7fELF build script {i}")
+            );
+            assert!(swap::is_shim(&unit.join(EXECUTED_NAME)));
+        }
+    }
+
+    /// The state 0.2.0's race left: `.real` is a shim, and the build script is gone.
+    fn orphan() -> (tempfile::TempDir, PathBuf) {
+        let (d, hashed) = target_dir_from_a_plain_build("debug");
+        sweep(d.path(), launcher()).unwrap();
+        fs::copy(
+            &hashed,
+            hashed.with_file_name("build_script_build-8fec19e1.real"),
+        )
+        .unwrap();
+        (d, hashed)
+    }
+
+    #[test]
+    fn a_sweep_removes_a_shim_that_would_exec_itself() {
+        let (d, hashed) = orphan();
+        let r = sweep(d.path(), launcher()).unwrap();
+        assert_eq!((r.discarded, r.already, r.failed.len()), (1, 0, 0));
+        assert!(!hashed.exists(), "cargo recompiles a missing output");
+        assert!(!hashed.with_file_name(EXECUTED_NAME).exists());
+    }
+
+    #[test]
+    fn unhook_removes_a_shim_that_would_exec_itself() {
+        let (d, hashed) = orphan();
+        assert_eq!(unsweep(d.path()).unwrap(), 0, "nothing was restored");
+        assert!(!hashed.exists());
     }
 }

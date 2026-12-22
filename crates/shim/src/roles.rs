@@ -95,8 +95,8 @@ pub fn detect(argv: &[OsString]) -> Role {
 /// catch.
 pub const DRIVER_SUBCOMMANDS: &[&str] = &[
     "build", "check", "test", "bench", "doc", "install", "publish", "run", "clippy", "observe",
-    "init", "explain", "report", "doctor", "selftest", "except", "verify", "policy", "unhook",
-    "help",
+    "init", "explain", "report", "diff", "doctor", "selftest", "except", "verify", "policy",
+    "unhook", "help",
 ];
 
 fn parse_launch(args: &[OsString]) -> Role {

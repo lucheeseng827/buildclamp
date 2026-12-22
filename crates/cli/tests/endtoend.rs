@@ -717,3 +717,116 @@ fn a_build_script_reaches_only_its_listed_destinations() {
     );
     assert!(err.contains("netlegit:fetch:err:PermissionDenied"), "{err}");
 }
+
+/// Put one version of `linky`, a crates.io dependency with a build script, in the
+/// workspace's vendor directory. Vendored so that the lockfile names the registry, as a real
+/// update's does, while nothing here needs the network.
+fn vendor_linky(v: &Victim, version: &str, build_rs: &str) {
+    let krate = v.path().join("vendor/linky");
+    std::fs::create_dir_all(krate.join("src")).unwrap();
+    let write = |rel: &str, text: &str| std::fs::write(krate.join(rel), text).unwrap();
+    write(
+        "Cargo.toml",
+        &format!("[package]\nname = \"linky\"\nversion = \"{version}\"\nedition = \"2021\"\n"),
+    );
+    write("src/lib.rs", "");
+    write("build.rs", build_rs);
+    write(".cargo-checksum.json", "{\"files\":{}}");
+
+    std::fs::create_dir_all(v.path().join(".cargo")).unwrap();
+    std::fs::write(
+        v.path().join(".cargo/config.toml"),
+        "[source.crates-io]\nreplace-with = \"vendored\"\n\
+         [source.vendored]\ndirectory = \"vendor\"\n",
+    )
+    .unwrap();
+    std::fs::write(
+        v.path().join("Cargo.toml"),
+        format!(
+            "[workspace]\n[package]\nname = \"victim\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n\
+             [dependencies]\nlinky = \"{version}\"\n"
+        ),
+    )
+    .unwrap();
+}
+
+#[test]
+fn a_dependency_update_that_starts_using_the_network_is_one_line_in_the_diff() {
+    if !host_can_enforce() {
+        eprintln!("SKIP: this host has no user namespaces");
+        return;
+    }
+    let v = Victim::new(&[]);
+    let record = |to: &str| {
+        // Cargo skips what is already built, so each side is a clean build.
+        let _ = std::fs::remove_dir_all(v.path().join("target"));
+        let out = v.run(&["observe"]);
+        assert_eq!(code(&out), 0, "{}", stderr(&out));
+        std::fs::copy(
+            v.path().join("target/buildclamp/report.json"),
+            v.path().join(to),
+        )
+        .unwrap();
+    };
+    vendor_linky(&v, "0.1.0", "fn main() {}\n");
+    record("base.json");
+    record("same.json");
+    vendor_linky(
+        &v,
+        "0.2.0",
+        "fn main() { let _ = std::net::TcpStream::connect(\"127.0.0.1:9\"); }\n",
+    );
+    record("head.json");
+
+    // The key an SBOM lists the crate under, taken from the lockfile cargo wrote.
+    let head = v.report();
+    let purls: Vec<&serde_json::Value> = head["units"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|u| u["id"]["name"] == "linky")
+        .map(|u| &u["purl"])
+        .collect();
+    assert!(!purls.is_empty(), "{head:#}");
+    assert!(
+        purls.iter().all(|p| *p == "pkg:cargo/linky@0.2.0"),
+        "{purls:?}"
+    );
+
+    let unchanged = v.run(&["diff", "base.json", "same.json", "--gate"]);
+    assert_eq!(code(&unchanged), 0, "{}", stderr(&unchanged));
+    let text = String::from_utf8_lossy(&unchanged.stdout).into_owned();
+    assert!(!text.contains("  + "), "{text}");
+
+    let changed = v.run(&["diff", "base.json", "head.json"]);
+    assert_eq!(code(&changed), 0, "it reports unless asked to gate");
+    let text = String::from_utf8_lossy(&changed.stdout).into_owned();
+    let lines: Vec<&str> = text.lines().filter(|l| l.starts_with("  + ")).collect();
+    assert_eq!(lines.len(), 1, "{text}");
+    for part in ["linky 0.1.0 → 0.2.0", "now uses net", "127.0.0.1:9"] {
+        assert!(lines[0].contains(part), "no {part:?} in {text}");
+    }
+
+    let gated = v.run(&["diff", "base.json", "head.json", "--gate"]);
+    assert_eq!(code(&gated), 2);
+
+    let json = v.run(&["diff", "base.json", "head.json", "--json"]);
+    let d: serde_json::Value = serde_json::from_slice(&json.stdout).expect("JSON");
+    assert_eq!(d["new_capabilities"][0]["name"], "linky");
+    assert_eq!(d["new_capabilities"][0]["capability"], "net");
+}
+
+#[test]
+fn a_diff_with_nothing_to_compare_fails_rather_than_reading_as_clean() {
+    let v = Victim::new(&[]);
+    // The first build of a crate with no build-time code records no units.
+    let out = v.run(&["observe"]);
+    assert_eq!(code(&out), 0, "{}", stderr(&out));
+    let report = "target/buildclamp/report.json";
+    for (base, want) in [(report, "no build units"), ("missing.json", "cannot read")] {
+        let out = v.run(&["diff", base, report]);
+        assert_eq!(code(&out), 1, "{}", stderr(&out));
+        assert!(stderr(&out).contains(want), "{}", stderr(&out));
+        assert!(out.stdout.is_empty(), "no verdict on standard output");
+    }
+}
